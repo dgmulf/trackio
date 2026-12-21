@@ -98,37 +98,71 @@ export function applySmoothing(runs, factor) {
   return result;
 }
 
-function smoothData(rows, cols, windowSize) {
-  const w = Math.max(3, Math.min(windowSize, rows.length));
-  const half = Math.floor(w / 2);
-  const prefixSums = {};
-  const prefixCounts = {};
-  cols.forEach((col) => {
-    const sums = new Float64Array(rows.length + 1);
-    const counts = new Uint32Array(rows.length + 1);
-    for (let i = 0; i < rows.length; i++) {
-      const value = rows[i][col];
-      const isNumeric = value != null && typeof value === "number";
-      sums[i + 1] = sums[i] + (isNumeric ? value : 0);
-      counts[i + 1] = counts[i] + (isNumeric ? 1 : 0);
+function smoothData(rows, cols, factor) {
+  const bandwidth = 1 + factor / 2;
+  const radius = Math.ceil(bandwidth) - 1;
+  const result = rows.map((row) => ({ ...row, data_type: "smoothed" }));
+
+  for (const col of cols) {
+    const moments = new Float64Array(7);
+    const values = new Float64Array(6);
+    let origin = 0;
+
+    function update(index, sign) {
+      const y = rows[index][col];
+      if (!Number.isFinite(y)) return;
+      const x = index - origin;
+      let power = sign;
+      for (let k = 0; k < values.length; k++) {
+        moments[k] += power;
+        values[k] += power * y;
+        power *= x;
+      }
+      moments[6] += power;
     }
-    prefixSums[col] = sums;
-    prefixCounts[col] = counts;
-  });
-  return rows.map((row, i) => {
-    const smoothed = { ...row, data_type: "smoothed" };
-    const start = Math.max(0, i - half);
-    const end = Math.min(rows.length, i + half + 1);
-    cols.forEach((col) => {
-      if (row[col] == null || typeof row[col] !== "number") return;
-      const count = prefixCounts[col][end] - prefixCounts[col][start];
-      smoothed[col] =
-        count > 0
-          ? (prefixSums[col][end] - prefixSums[col][start]) / count
-          : row[col];
-    });
-    return smoothed;
-  });
+
+    const blockSize = radius + 1;
+    for (let i = 0; i < rows.length; i++) {
+      if (i % blockSize === 0) {
+        origin = i + Math.floor(radius / 2);
+        moments.fill(0);
+        values.fill(0);
+        const end = Math.min(rows.length, i + radius + 1);
+        for (let j = Math.max(0, i - radius); j < end; j++) update(j, 1);
+      } else {
+        if (i > radius) update(i - radius - 1, -1);
+        if (i + radius < rows.length) update(i + radius, 1);
+      }
+
+      const y = rows[i][col];
+      if (!Number.isFinite(y) || moments[0] < 3) continue;
+      result[i][col] = biweightFit(moments, values, i - origin, bandwidth, y);
+    }
+  }
+  return result;
+}
+
+function biweightFit(moments, values, center, bandwidth, y) {
+  const a = bandwidth * bandwidth - center * center;
+  const b = 2 * center;
+  const c0 = a * a;
+  const c1 = 2 * a * b;
+  const c2 = b * b - 2 * a;
+  const c3 = -2 * b;
+
+  function weighted(sums, k) {
+    return c0 * sums[k] + c1 * sums[k + 1] + c2 * sums[k + 2]
+      + c3 * sums[k + 3] + sums[k + 4];
+  }
+
+  const weight = weighted(moments, 0);
+  const x = weighted(moments, 1);
+  const dx = x - center * weight;
+  const dxx = weighted(moments, 2) - center * (x + dx);
+  const dy = weighted(values, 0) - y * weight;
+  const dxy = weighted(values, 1) - y * x - center * dy;
+  const denominator = weight * dxx - dx * dx;
+  return denominator > 0 ? y + (dxx * dy - dx * dxy) / denominator : y;
 }
 
 export function getNumericColumns(rows) {

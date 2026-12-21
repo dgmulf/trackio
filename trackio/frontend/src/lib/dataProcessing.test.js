@@ -8,6 +8,60 @@ import {
 } from "./dataProcessing.js";
 
 describe("processRunData smoothing", () => {
+  function smooth(logs, factor) {
+    return processRunData(logs, "run", factor, "step", false, false).rows.filter(
+      (row) => row.data_type === "smoothed",
+    );
+  }
+
+  function directBiweight(logs, center, factor) {
+    const bandwidth = 1 + factor / 2;
+    let weight = 0;
+    let x = 0;
+    let y = 0;
+    let xx = 0;
+    let xy = 0;
+    for (const [i, row] of logs.entries()) {
+      const distance = i - center;
+      if (!Number.isFinite(row.loss) || Math.abs(distance) >= bandwidth) continue;
+      const w = (1 - (distance / bandwidth) ** 2) ** 2;
+      weight += w;
+      x += w * distance;
+      y += w * row.loss;
+      xx += w * distance * distance;
+      xy += w * distance * row.loss;
+    }
+    return xx ? (xx * y - x * xy) / (weight * xx - x * x) : logs[center].loss;
+  }
+
+  test("matches direct biweight regression through window shifts and rebases", () => {
+    const logs = Array.from({ length: 313 }, (_, step) =>
+      step % 7 === 0 ? {} : { loss: Math.sin(step / 3) + Math.exp(-step / 40) },
+    );
+    for (const factor of [1, 2, 3, 10, 41, 42, 99, 100]) {
+      const rows = smooth(logs, factor);
+      for (const [i, row] of rows.entries()) {
+        if (logs[i].loss == null) expect(row.loss).toBeUndefined();
+        else expect(row.loss).toBeCloseTo(directBiweight(logs, i, factor), 10);
+      }
+    }
+  });
+
+  test("bounds metric reads independently of window width", () => {
+    for (const factor of [1, 10, 100]) {
+      let reads = 0;
+      const rows = Array.from({ length: 1000 }, (_, i) => ({
+        get loss() {
+          reads++;
+          return i;
+        },
+      }));
+      const result = applySmoothing([{ rows, yCols: ["loss"] }], factor);
+      expect(result.at(-1).loss).toBe(999);
+      expect(reads).toBeLessThanOrEqual(6 * rows.length);
+    }
+  });
+
   test("reuses transformed originals without accumulating smoothing", () => {
     const logs = [1, 100, 1].map((loss) => ({ loss }));
     const run = prepareRunData(logs, "run", "step", false, true);
@@ -15,10 +69,47 @@ describe("processRunData smoothing", () => {
     const second = applySmoothing([run], 2);
     expect(second[1]).toBe(first[1]);
     expect(first[1].loss).toBe(2);
-    expect(first[4].loss).toBeCloseTo(2 / 3);
-    expect(second[4].loss).toBeCloseTo(2 / 3);
+    expect(first[4].loss).toBeCloseTo(162 / 131);
+    expect(second[4].loss).toBeCloseTo(16 / 17);
     expect(applySmoothing([run], 0)).toEqual(run.rows);
     expect(logs[1].loss).toBe(100);
+  });
+
+  test("preserves linear trends at every smoothing setting", () => {
+    const logs = Array.from({ length: 60 }, (_, step) => ({
+      step, epoch: step + 1, loss: 60 - step, constant: 42,
+    }));
+    for (let factor = 1; factor <= 100; factor++) {
+      const rows = smooth(logs, factor);
+      expect(rows.map(({ step, epoch, loss, constant }) => ({
+        step, epoch, loss, constant,
+      }))).toEqual(logs);
+    }
+  });
+
+  test("weights interior points by the squared quadratic kernel", () => {
+    const logs = [0, 0, 1, 0, 0].map((loss) => ({ loss }));
+    expect(smooth(logs, 4)[2].loss).toBeCloseTo(81 / (81 + 2 * 64 + 2 * 25));
+  });
+
+  test("does not clamp endpoint fits to the observed range", () => {
+    const logs = [1, 1, 1, 1, 1, 1, 10, 2, 1].map((loss) => ({ loss }));
+    expect(smooth(logs, 4).at(-1).loss).toBeLessThan(1);
+    expect(smooth(logs.reverse(), 4)[0].loss).toBeLessThan(1);
+  });
+
+  test("handles short runs and isolated observations", () => {
+    expect(smooth([{ a: 3 }], 10)[0].a).toBe(3);
+    expect(smooth([{ a: 3 }, { a: 5 }], 10).map((r) => r.a)).toEqual([3, 5]);
+    const rows = smooth([{ a: 1 }, {}, { a: NaN }, { a: 4 }, { a: 5 }], 4);
+    expect(rows.map((r) => r.a)).toEqual([1, undefined, NaN, 4, 5]);
+  });
+
+  test("keeps small trends stable late in a long run", () => {
+    const logs = Array.from({ length: 20000 }, (_, step) => ({
+      loss: (20000 - step) * 1e-9,
+    }));
+    expect(smooth(logs, 10).at(-1).loss).toBeCloseTo(1e-9, 18);
   });
 
   test("does not fabricate values for rows that did not log the metric", () => {
