@@ -16,7 +16,8 @@
     computeMetricPlotData,
     downsample,
     filterMetricsByRegex,
-    processRunData,
+    applySmoothing,
+    prepareRunData,
     logsHaveNewData,
   } from "../lib/dataProcessing.js";
   import { buildColorMap } from "../lib/stores.js";
@@ -44,7 +45,8 @@
     selectedDevices = $bindable([]),
   } = $props();
 
-  let systemData = $state([]);
+  let preparedRuns = $state.raw([]);
+  const systemData = $derived(applySmoothing(preparedRuns, smoothing));
   let metricNames = $state([]);
   let xLim = $state(null);
   let xColumn = $state("time");
@@ -166,12 +168,12 @@
 
   function processFromCache() {
     if (!project || selectedRuns.length === 0) {
-      systemData = [];
+      preparedRuns = [];
       metricNames = [];
       return;
     }
 
-    const allRows = [];
+    const prepared = [];
     const allMetrics = new Set();
     let nextXColumn = "time";
 
@@ -180,31 +182,16 @@
       const logs = rawDataCache.get(runKey);
       if (!logs || logs.length === 0) continue;
 
-      const result = processRunData(
-        logs,
-        run,
-        smoothing,
-        "time",
-        logScaleX,
-        logScaleY,
-      );
+      const result = prepareRunData(logs, run, "time", logScaleX, logScaleY);
       if (!result) continue;
+      prepared.push(result);
       nextXColumn = result.xColumn;
-      for (const row of result.rows) {
-        if (row.data_type === "original") {
-          Object.keys(row).forEach((k) => {
-            if (typeof row[k] === "number" && k !== "step" && k !== "time") {
-              allMetrics.add(k);
-            }
-          });
-        }
-        allRows.push(row);
-      }
+      for (const metric of result.yCols) allMetrics.add(metric);
     }
 
     metricNames = Array.from(allMetrics).sort();
     xColumn = nextXColumn;
-    systemData = allRows;
+    preparedRuns = prepared;
   }
 
   function isMissingEndpointError(e) {
@@ -256,7 +243,7 @@
       return;
     }
     if (!project || selectedRuns.length === 0) {
-      systemData = [];
+      preparedRuns = [];
       metricNames = [];
       loadError = null;
       hasLoaded = true;
@@ -354,7 +341,6 @@
   });
 
   $effect(() => {
-    smoothing;
     logScaleX;
     logScaleY;
     if (hasLoaded) {

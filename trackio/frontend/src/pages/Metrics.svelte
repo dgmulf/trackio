@@ -15,7 +15,8 @@
     isTabHidden,
   } from "../lib/hostPolling.js";
   import {
-    processRunData,
+    applySmoothing,
+    prepareRunData,
     getMetricColumns,
     groupMetricsByPrefix,
     filterMetricsByRegex,
@@ -50,7 +51,8 @@
     metricColumns = $bindable([]),
   } = $props();
 
-  let masterData = $state([]);
+  let preparedRuns = $state.raw([]);
+  const masterData = $derived(applySmoothing(preparedRuns, smoothing));
   let xColumn = $state("step");
   let metrics = $state([]);
   let histogramMetrics = $state([]);
@@ -168,28 +170,24 @@
 
   function processFromCache() {
     if (!project || selectedRuns.length === 0) {
-      masterData = [];
+      preparedRuns = [];
       metrics = [];
       histogramMetrics = [];
       histogramItems = {};
       return;
     }
 
-    const allRows = [];
+    const prepared = [];
     for (const run of selectedRuns) {
       const logs = rawDataCache.get(run.id ?? run.name);
-      if (!logs) continue;
-      const result = processRunData(logs, run, smoothing, xAxis, logScaleX, logScaleY);
+      const result = prepareRunData(logs, run, xAxis, logScaleX, logScaleY);
       if (result) {
-        allRows.push(...result.rows);
+        prepared.push(result);
         xColumn = result.xColumn;
       }
     }
-    masterData = allRows;
-
-    const originals = allRows.filter(
-      (r) => r.data_type === "original" || !r.data_type,
-    );
+    preparedRuns = prepared;
+    const originals = prepared.flatMap((run) => run.rows);
     extractHistograms(originals);
     const allCols = getMetricColumns(originals).filter(
       (c) => c !== "run" && c !== "data_type" && c !== "x_axis",
@@ -241,7 +239,7 @@
       return;
     }
     if (!project || selectedRuns.length === 0) {
-      masterData = [];
+      preparedRuns = [];
       metrics = [];
       histogramMetrics = [];
       histogramItems = {};
@@ -328,7 +326,6 @@
   });
 
   $effect(() => {
-    smoothing;
     xAxis;
     logScaleX;
     logScaleY;

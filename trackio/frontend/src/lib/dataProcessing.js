@@ -15,9 +15,18 @@ export function processRunData(
   logScaleX,
   logScaleY,
 ) {
+  const prepared = prepareRunData(logs, run, xAxis, logScaleX, logScaleY);
+  if (!prepared) return null;
+  return {
+    rows: applySmoothing([prepared], smoothingGranularity),
+    xColumn: prepared.xColumn,
+  };
+}
+
+export function prepareRunData(logs, run, xAxis, logScaleX, logScaleY) {
   if (!logs || logs.length === 0) return null;
 
-  let rows = logs.map((row) => ({ ...row }));
+  const rows = logs.map((row) => ({ ...row }));
 
   if (!Object.hasOwn(rows[0], "step")) {
     rows.forEach((r, i) => (r.step = i));
@@ -69,66 +78,55 @@ export function processRunData(
   const runId = typeof run === "string" ? run : (run?.id ?? run?.name);
   const runName = typeof run === "string" ? run : (run?.name ?? run?.id);
 
-  if (smoothingGranularity > 0) {
-    const originals = rows.map((r) => ({
-      ...r,
-      run: runName,
-      run_id: runId,
-      series_key: runId,
-      data_type: "original",
-    }));
-    const smoothed = smoothData(rows, yCols, smoothingGranularity).map(
-      (r) => ({
-        ...r,
-        run: runName,
-        run_id: runId,
-        series_key: runId,
-        data_type: "smoothed",
-      }),
-    );
-    return { rows: [...originals, ...smoothed], xColumn };
+  for (const row of rows) {
+    row.run = runName;
+    row.run_id = runId;
+    row.series_key = runId;
+    row.data_type = "original";
   }
-
-  return {
-    rows: rows.map((r) => ({
-      ...r,
-      run: runName,
-      run_id: runId,
-      series_key: runId,
-      data_type: "original",
-    })),
-    xColumn,
-  };
+  return { rows, xColumn, yCols };
 }
 
-function smoothData(rows, cols, windowSize) {
-  const width = Math.max(3, Math.min(windowSize, rows.length));
-  const radius = Math.floor(width / 2);
-  const result = rows.map((row) => ({ ...row }));
+export function applySmoothing(runs, factor) {
+  const result = [];
+  for (const { rows, yCols } of runs) {
+    for (const row of rows) result.push(row);
+    if (factor > 0) {
+      for (const row of smoothData(rows, yCols, factor)) result.push(row);
+    }
+  }
+  return result;
+}
+
+function smoothData(rows, cols, factor) {
+  const radius = Math.ceil(factor / 2);
+  const edgeWeight = 1 + factor / 2 - radius;
+  const result = rows.map((row) => ({ ...row, data_type: "smoothed" }));
 
   for (const col of cols) {
     let origin = 0;
-    let count, sumX, sumY, sumXX, sumXY;
+    let weightSum, sumX, sumY, sumXX, sumXY;
 
     const minima = [];
     const maxima = [];
     let minHead, maxHead;
 
-    function update(index, weight) {
+    function update(index, weight, adjustOnly = false) {
+      if (index < 0 || index >= rows.length) return;
       const y = rows[index][col];
       if (!Number.isFinite(y)) return;
-      if (weight > 0) {
+      if (!adjustOnly && weight > 0) {
         while (minima.length > minHead && minima.at(-1) > y) minima.pop();
         while (maxima.length > maxHead && maxima.at(-1) < y) maxima.pop();
         minima.push(y);
         maxima.push(y);
-      } else {
+      } else if (!adjustOnly) {
         if (minima[minHead] === y) minHead++;
         if (maxima[maxHead] === y) maxHead++;
       }
 
       const x = index - origin;
-      count += weight;
+      weightSum += weight;
       sumX += weight * x;
       sumY += weight * y;
       sumXX += weight * x * x;
@@ -140,19 +138,25 @@ function smoothData(rows, cols, windowSize) {
       if (i % rebaseInterval === 0) {
         origin = i;
         minima.length = maxima.length = minHead = maxHead = 0;
-        count = sumX = sumY = sumXX = sumXY = 0;
+        weightSum = sumX = sumY = sumXX = sumXY = 0;
         const end = Math.min(rows.length, i + radius + 1);
-        for (let j = Math.max(0, i - radius); j < end; j++) update(j, 1);
+        for (let j = Math.max(0, i - radius); j < end; j++) {
+          update(j, Math.abs(j - i) === radius ? edgeWeight : 1);
+        }
       } else {
-        if (i > radius) update(i - radius - 1, -1);
-        if (i + radius < rows.length) update(i + radius, 1);
+        update(i - radius - 1, -edgeWeight);
+        if (edgeWeight < 1) {
+          update(i - radius, edgeWeight - 1, true);
+          update(i + radius - 1, 1 - edgeWeight, true);
+        }
+        update(i + radius, edgeWeight);
       }
 
-      if (!Number.isFinite(rows[i][col]) || count < 2) continue;
-      const offset = i - origin - sumX / count;
-      const variance = count * sumXX - sumX * sumX;
-      const slope = (count * sumXY - sumX * sumY) / variance;
-      const estimate = sumY / count + slope * offset;
+      if (!Number.isFinite(rows[i][col]) || weightSum <= 1) continue;
+      const offset = weightSum * (i - origin) - sumX;
+      const variance = weightSum * sumXX - sumX * sumX;
+      const slope = (weightSum * sumXY - sumX * sumY) / variance;
+      const estimate = (sumY + slope * offset) / weightSum;
       result[i][col] = Math.max(minima[minHead], Math.min(maxima[maxHead], estimate));
     }
   }

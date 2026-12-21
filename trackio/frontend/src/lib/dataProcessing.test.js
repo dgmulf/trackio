@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
+  applySmoothing,
   computeMetricPlotData,
+  prepareRunData,
   downsample,
   processRunData,
 } from "./dataProcessing.js";
@@ -11,6 +13,25 @@ describe("processRunData smoothing", () => {
       (row) => row.data_type === "smoothed",
     );
   }
+
+  test("gives the outer pair half weight at odd slider positions", () => {
+    const logs = [0, 0, 0, 12, 0, 0, 0].map((loss) => ({ loss }));
+    expect([1, 2, 3, 4, 5].map((factor) => smooth(logs, factor)[3].loss))
+      .toEqual([6, 4, 3, 2.4, 2]);
+  });
+
+  test("reuses transformed originals without accumulating smoothing", () => {
+    const logs = [1, 100, 1].map((loss) => ({ loss }));
+    const run = prepareRunData(logs, "run", "step", false, true);
+    const first = applySmoothing([run], 1);
+    const second = applySmoothing([run], 2);
+    expect(second[1]).toBe(first[1]);
+    expect(first[1].loss).toBe(2);
+    expect(first[4].loss).toBe(1);
+    expect(second[4].loss).toBeCloseTo(2 / 3);
+    expect(applySmoothing([run], 0)).toEqual(run.rows);
+    expect(logs[1].loss).toBe(100);
+  });
 
   test("preserves linear trends at every smoothing setting", () => {
     const logs = Array.from({ length: 60 }, (_, step) => ({
