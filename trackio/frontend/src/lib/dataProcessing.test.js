@@ -14,10 +14,10 @@ describe("processRunData smoothing", () => {
     );
   }
 
-  test("gives the outer pair half weight at odd slider positions", () => {
+  test("tapers weights linearly at integer and fractional radii", () => {
     const logs = [0, 0, 0, 12, 0, 0, 0].map((loss) => ({ loss }));
     expect([1, 2, 3, 4, 5].map((factor) => smooth(logs, factor)[3].loss))
-      .toEqual([6, 4, 3, 2.4, 2]);
+      .toEqual([7.2, 6, 60 / 13, 4, 3.36]);
   });
 
   test("reuses transformed originals without accumulating smoothing", () => {
@@ -27,8 +27,8 @@ describe("processRunData smoothing", () => {
     const second = applySmoothing([run], 2);
     expect(second[1]).toBe(first[1]);
     expect(first[1].loss).toBe(2);
-    expect(first[4].loss).toBe(1);
-    expect(second[4].loss).toBeCloseTo(2 / 3);
+    expect(first[4].loss).toBe(1.2);
+    expect(second[4].loss).toBe(1);
     expect(applySmoothing([run], 0)).toEqual(run.rows);
     expect(logs[1].loss).toBe(100);
   });
@@ -45,15 +45,17 @@ describe("processRunData smoothing", () => {
     }
   });
 
-  test("fits noisy endpoints and retains centered interior means", () => {
+  test("fits noisy endpoints and uses triangular interior means", () => {
     const rows = smooth([0, 6, 0, 0, 0, 6, 0].map((loss) => ({ loss })), 4);
-    expect(rows.map((r) => r.loss)).toEqual([2, 1.8, 1.2, 2.4, 1.2, 1.8, 2]);
+    expect(rows.map((r) => r.loss)).toEqual([
+      1.2, 2.4, 4 / 3, 4 / 3, 4 / 3, 2.4, 1.2,
+    ]);
   });
 
-  test("bounds regression overshoot by the local observed range", () => {
+  test("does not clamp endpoint fits to the observed range", () => {
     const logs = [1, 1, 1, 1, 1, 1, 10, 2, 1].map((loss) => ({ loss }));
-    expect(smooth(logs, 4).at(-1).loss).toBe(1);
-    expect(smooth(logs.reverse(), 4)[0].loss).toBe(1);
+    expect(smooth(logs, 4).at(-1).loss).toBeCloseTo(0.3);
+    expect(smooth(logs.reverse(), 4)[0].loss).toBeCloseTo(0.3);
   });
 
   test("handles short runs and isolated observations", () => {

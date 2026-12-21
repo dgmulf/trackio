@@ -99,68 +99,36 @@ export function applySmoothing(runs, factor) {
 }
 
 function smoothData(rows, cols, factor) {
-  const radius = Math.ceil(factor / 2);
-  const edgeWeight = 1 + factor / 2 - radius;
+  const bandwidth = 1 + factor / 2;
+  const radius = Math.ceil(bandwidth) - 1;
   const result = rows.map((row) => ({ ...row, data_type: "smoothed" }));
 
   for (const col of cols) {
-    let origin = 0;
-    let weightSum, sumX, sumY, sumXX, sumXY;
-
-    const minima = [];
-    const maxima = [];
-    let minHead, maxHead;
-
-    function update(index, weight, adjustOnly = false) {
-      if (index < 0 || index >= rows.length) return;
-      const y = rows[index][col];
-      if (!Number.isFinite(y)) return;
-      if (!adjustOnly && weight > 0) {
-        while (minima.length > minHead && minima.at(-1) > y) minima.pop();
-        while (maxima.length > maxHead && maxima.at(-1) < y) maxima.pop();
-        minima.push(y);
-        maxima.push(y);
-      } else if (!adjustOnly) {
-        if (minima[minHead] === y) minHead++;
-        if (maxima[maxHead] === y) maxHead++;
-      }
-
-      const x = index - origin;
-      weightSum += weight;
-      sumX += weight * x;
-      sumY += weight * y;
-      sumXX += weight * x * x;
-      sumXY += weight * x * y;
-    }
-
-    const rebaseInterval = 2 * radius + 1;
     for (let i = 0; i < rows.length; i++) {
-      if (i % rebaseInterval === 0) {
-        origin = i;
-        minima.length = maxima.length = minHead = maxHead = 0;
-        weightSum = sumX = sumY = sumXX = sumXY = 0;
-        const end = Math.min(rows.length, i + radius + 1);
-        for (let j = Math.max(0, i - radius); j < end; j++) {
-          update(j, Math.abs(j - i) === radius ? edgeWeight : 1);
-        }
-      } else {
-        update(i - radius - 1, -edgeWeight);
-        if (edgeWeight < 1) {
-          update(i - radius, edgeWeight - 1, true);
-          update(i + radius - 1, 1 - edgeWeight, true);
-        }
-        update(i + radius, edgeWeight);
+      if (!Number.isFinite(rows[i][col])) continue;
+      let weightSum = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let sumXX = 0;
+      let sumXY = 0;
+      const end = Math.min(rows.length, i + radius + 1);
+      for (let j = Math.max(0, i - radius); j < end; j++) {
+        const y = rows[j][col];
+        if (!Number.isFinite(y)) continue;
+        const x = j - i;
+        const weight = bandwidth - Math.abs(x);
+        weightSum += weight;
+        sumX += weight * x;
+        sumY += weight * y;
+        sumXX += weight * x * x;
+        sumXY += weight * x * y;
       }
-
-      if (!Number.isFinite(rows[i][col]) || weightSum <= 1) continue;
-      const offset = weightSum * (i - origin) - sumX;
-      const variance = weightSum * sumXX - sumX * sumX;
-      const slope = (weightSum * sumXY - sumX * sumY) / variance;
-      const estimate = (sumY + slope * offset) / weightSum;
-      result[i][col] = Math.max(minima[minHead], Math.min(maxima[maxHead], estimate));
+      const denominator = weightSum * sumXX - sumX * sumX;
+      if (denominator > 0) {
+        result[i][col] = (sumXX * sumY - sumX * sumXY) / denominator;
+      }
     }
   }
-
   return result;
 }
 
