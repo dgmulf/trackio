@@ -1,11 +1,26 @@
 import { describe, expect, test } from "vitest";
 import {
+  applySmoothing,
   computeMetricPlotData,
+  prepareRunData,
   downsample,
   processRunData,
 } from "./dataProcessing.js";
 
 describe("processRunData smoothing", () => {
+  test("reuses transformed originals without accumulating smoothing", () => {
+    const logs = [1, 100, 1].map((loss) => ({ loss }));
+    const run = prepareRunData(logs, "run", "step", false, true);
+    const first = applySmoothing([run], 1);
+    const second = applySmoothing([run], 2);
+    expect(second[1]).toBe(first[1]);
+    expect(first[1].loss).toBe(2);
+    expect(first[4].loss).toBeCloseTo(2 / 3);
+    expect(second[4].loss).toBeCloseTo(2 / 3);
+    expect(applySmoothing([run], 0)).toEqual(run.rows);
+    expect(logs[1].loss).toBe(100);
+  });
+
   test("does not fabricate values for rows that did not log the metric", () => {
     const logs = [
       { step: 0, "train/loss": 1.0 },

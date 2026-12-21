@@ -15,9 +15,18 @@ export function processRunData(
   logScaleX,
   logScaleY,
 ) {
+  const prepared = prepareRunData(logs, run, xAxis, logScaleX, logScaleY);
+  if (!prepared) return null;
+  return {
+    rows: applySmoothing([prepared], smoothingGranularity),
+    xColumn: prepared.xColumn,
+  };
+}
+
+export function prepareRunData(logs, run, xAxis, logScaleX, logScaleY) {
   if (!logs || logs.length === 0) return null;
 
-  let rows = logs.map((row) => ({ ...row }));
+  const rows = logs.map((row) => ({ ...row }));
 
   if (!Object.hasOwn(rows[0], "step")) {
     rows.forEach((r, i) => (r.step = i));
@@ -69,36 +78,24 @@ export function processRunData(
   const runId = typeof run === "string" ? run : (run?.id ?? run?.name);
   const runName = typeof run === "string" ? run : (run?.name ?? run?.id);
 
-  if (smoothingGranularity > 0) {
-    const originals = rows.map((r) => ({
-      ...r,
-      run: runName,
-      run_id: runId,
-      series_key: runId,
-      data_type: "original",
-    }));
-    const smoothed = smoothData(rows, yCols, smoothingGranularity).map(
-      (r) => ({
-        ...r,
-        run: runName,
-        run_id: runId,
-        series_key: runId,
-        data_type: "smoothed",
-      }),
-    );
-    return { rows: [...originals, ...smoothed], xColumn };
+  for (const row of rows) {
+    row.run = runName;
+    row.run_id = runId;
+    row.series_key = runId;
+    row.data_type = "original";
   }
+  return { rows, xColumn, yCols };
+}
 
-  return {
-    rows: rows.map((r) => ({
-      ...r,
-      run: runName,
-      run_id: runId,
-      series_key: runId,
-      data_type: "original",
-    })),
-    xColumn,
-  };
+export function applySmoothing(runs, factor) {
+  const result = [];
+  for (const { rows, yCols } of runs) {
+    for (const row of rows) result.push(row);
+    if (factor > 0) {
+      for (const row of smoothData(rows, yCols, factor)) result.push(row);
+    }
+  }
+  return result;
 }
 
 function smoothData(rows, cols, windowSize) {
@@ -119,7 +116,7 @@ function smoothData(rows, cols, windowSize) {
     prefixCounts[col] = counts;
   });
   return rows.map((row, i) => {
-    const smoothed = { ...row };
+    const smoothed = { ...row, data_type: "smoothed" };
     const start = Math.max(0, i - half);
     const end = Math.min(rows.length, i + half + 1);
     cols.forEach((col) => {

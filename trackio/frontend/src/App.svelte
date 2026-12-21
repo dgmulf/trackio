@@ -90,6 +90,15 @@
   let runs = $state([]);
   let selectedRuns = $state([]);
   let smoothing = $state(10);
+  let chartSmoothing = $state(10);
+
+  $effect(() => {
+    const factor = smoothing;
+    const frame = requestAnimationFrame(() => {
+      chartSmoothing = factor;
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   let panelsPerRow = $state(AUTO_PANELS_PER_ROW);
   let mediaPerRow = $state(AUTO_PANELS_PER_ROW);
   let xAxis = $state("step");
@@ -697,7 +706,7 @@
           selectedRuns={selectedRunRecords}
           allRuns={runs}
           {runConfigs}
-          {smoothing}
+          smoothing={chartSmoothing}
           {panelsPerRow}
           {xAxis}
           {logScaleX}
@@ -721,7 +730,7 @@
           selectedRuns={selectedRunRecords}
           allRuns={runs}
           {runConfigs}
-          {smoothing}
+          smoothing={chartSmoothing}
           {panelsPerRow}
           {showComparer}
           {showHeaders}
