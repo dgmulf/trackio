@@ -102,36 +102,62 @@ export function processRunData(
 }
 
 function smoothData(rows, cols, windowSize) {
-  const w = Math.max(3, Math.min(windowSize, rows.length));
-  const half = Math.floor(w / 2);
-  const prefixSums = {};
-  const prefixCounts = {};
-  cols.forEach((col) => {
-    const sums = new Float64Array(rows.length + 1);
-    const counts = new Uint32Array(rows.length + 1);
-    for (let i = 0; i < rows.length; i++) {
-      const value = rows[i][col];
-      const isNumeric = value != null && typeof value === "number";
-      sums[i + 1] = sums[i] + (isNumeric ? value : 0);
-      counts[i + 1] = counts[i] + (isNumeric ? 1 : 0);
+  const width = Math.max(3, Math.min(windowSize, rows.length));
+  const radius = Math.floor(width / 2);
+  const result = rows.map((row) => ({ ...row }));
+
+  for (const col of cols) {
+    let origin = 0;
+    let count, sumX, sumY, sumXX, sumXY;
+
+    const minima = [];
+    const maxima = [];
+    let minHead, maxHead;
+
+    function update(index, weight) {
+      const y = rows[index][col];
+      if (!Number.isFinite(y)) return;
+      if (weight > 0) {
+        while (minima.length > minHead && minima.at(-1) > y) minima.pop();
+        while (maxima.length > maxHead && maxima.at(-1) < y) maxima.pop();
+        minima.push(y);
+        maxima.push(y);
+      } else {
+        if (minima[minHead] === y) minHead++;
+        if (maxima[maxHead] === y) maxHead++;
+      }
+
+      const x = index - origin;
+      count += weight;
+      sumX += weight * x;
+      sumY += weight * y;
+      sumXX += weight * x * x;
+      sumXY += weight * x * y;
     }
-    prefixSums[col] = sums;
-    prefixCounts[col] = counts;
-  });
-  return rows.map((row, i) => {
-    const smoothed = { ...row };
-    const start = Math.max(0, i - half);
-    const end = Math.min(rows.length, i + half + 1);
-    cols.forEach((col) => {
-      if (row[col] == null || typeof row[col] !== "number") return;
-      const count = prefixCounts[col][end] - prefixCounts[col][start];
-      smoothed[col] =
-        count > 0
-          ? (prefixSums[col][end] - prefixSums[col][start]) / count
-          : row[col];
-    });
-    return smoothed;
-  });
+
+    const rebaseInterval = 2 * radius + 1;
+    for (let i = 0; i < rows.length; i++) {
+      if (i % rebaseInterval === 0) {
+        origin = i;
+        minima.length = maxima.length = minHead = maxHead = 0;
+        count = sumX = sumY = sumXX = sumXY = 0;
+        const end = Math.min(rows.length, i + radius + 1);
+        for (let j = Math.max(0, i - radius); j < end; j++) update(j, 1);
+      } else {
+        if (i > radius) update(i - radius - 1, -1);
+        if (i + radius < rows.length) update(i + radius, 1);
+      }
+
+      if (!Number.isFinite(rows[i][col]) || count < 2) continue;
+      const offset = i - origin - sumX / count;
+      const variance = count * sumXX - sumX * sumX;
+      const slope = (count * sumXY - sumX * sumY) / variance;
+      const estimate = sumY / count + slope * offset;
+      result[i][col] = Math.max(minima[minHead], Math.min(maxima[maxHead], estimate));
+    }
+  }
+
+  return result;
 }
 
 export function getNumericColumns(rows) {

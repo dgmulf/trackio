@@ -6,6 +6,49 @@ import {
 } from "./dataProcessing.js";
 
 describe("processRunData smoothing", () => {
+  function smooth(logs, factor) {
+    return processRunData(logs, "run", factor, "step", false, false).rows.filter(
+      (row) => row.data_type === "smoothed",
+    );
+  }
+
+  test("preserves linear trends at every smoothing setting", () => {
+    const logs = Array.from({ length: 60 }, (_, step) => ({
+      step, epoch: step + 1, loss: 60 - step, constant: 42,
+    }));
+    for (let factor = 1; factor <= 100; factor++) {
+      const rows = smooth(logs, factor);
+      expect(rows.map(({ step, epoch, loss, constant }) => ({
+        step, epoch, loss, constant,
+      }))).toEqual(logs);
+    }
+  });
+
+  test("fits noisy endpoints and retains centered interior means", () => {
+    const rows = smooth([0, 6, 0, 0, 0, 6, 0].map((loss) => ({ loss })), 4);
+    expect(rows.map((r) => r.loss)).toEqual([2, 1.8, 1.2, 2.4, 1.2, 1.8, 2]);
+  });
+
+  test("bounds regression overshoot by the local observed range", () => {
+    const logs = [1, 1, 1, 1, 1, 1, 10, 2, 1].map((loss) => ({ loss }));
+    expect(smooth(logs, 4).at(-1).loss).toBe(1);
+    expect(smooth(logs.reverse(), 4)[0].loss).toBe(1);
+  });
+
+  test("handles short runs and isolated observations", () => {
+    expect(smooth([{ a: 3 }], 10)[0].a).toBe(3);
+    expect(smooth([{ a: 3 }, { a: 5 }], 10).map((r) => r.a)).toEqual([3, 5]);
+    const rows = smooth([{ a: 1 }, {}, { a: NaN }, { a: 4 }, { a: 5 }], 4);
+    expect(rows.map((r) => r.a)).toEqual([1, undefined, NaN, 4, 5]);
+  });
+
+  test("keeps small trends stable late in a long run", () => {
+    const logs = Array.from({ length: 20000 }, (_, step) => ({
+      loss: (20000 - step) * 1e-9,
+    }));
+    expect(smooth(logs, 10).at(-1).loss).toBeCloseTo(1e-9, 18);
+  });
+
   test("does not fabricate values for rows that did not log the metric", () => {
     const logs = [
       { step: 0, "train/loss": 1.0 },
